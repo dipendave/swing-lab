@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { PITCH } from './physics.js';
 import { FIELDS } from './field.js';
+import { cricketKit } from './kit.js';
 import { BONES, frames, bindPose, batterPose, fielderPose, bowlerPose, bowlerScale, heldBall, nonStrikerPose, umpirePose } from './pose.js';
 
 const HALF_PITCH = PITCH.length / 2;
@@ -105,8 +106,8 @@ async function build(base) {
     whites: new THREE.MeshStandardMaterial({ map: whites, normalMap: whitesNormal, normalScale: new THREE.Vector2(0.9, 0.9), side: THREE.DoubleSide, ...cloth }),
     shoes: new THREE.MeshStandardMaterial({ map: shoes, roughness: 0.7, metalness: 0 }),
     eyes: new THREE.MeshStandardMaterial({ map: eyes, roughness: 0.12, metalness: 0 }),
-    brows: new THREE.MeshStandardMaterial({ map: brows, alphaTest: 0.25, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
-    lashes: new THREE.MeshStandardMaterial({ map: lashes, alphaTest: 0.3, roughness: 0.8, side: THREE.DoubleSide }),
+    brows: new THREE.MeshStandardMaterial({ map: brows, alphaTest: 0.42, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+    lashes: new THREE.MeshStandardMaterial({ map: lashes, alphaTest: 0.56, roughness: 0.8, side: THREE.DoubleSide }),
     hair: HAIR_TINTS.map((color) => new THREE.MeshStandardMaterial({ map: hair, color, alphaTest: 0.42, roughness: 0.62, side: THREE.DoubleSide })),
     // an umpire's shirt and dark trousers, out of the same cloth
     umpire: [
@@ -115,7 +116,7 @@ async function build(base) {
     ],
     hidden: new THREE.MeshBasicMaterial({ visible: false }),
   };
-  model = { geo, inverses, head, mats, measure: info.measure };
+  model = { geo, inverses, head, mats, kit: cricketKit(geo, R, mats), measure: info.measure };
   return model;
 }
 
@@ -177,8 +178,8 @@ const rigidTube = (rings, segs = 14, caps = [true, true]) => geometryOf(tube(rin
 const BALL_LOW = new THREE.SphereGeometry(1, 12, 8);
 
 // --------------------------------------------------------------------- the kit
-const PAD = 0xd8cfb4, GLOVE = 0xd2cfc3, TEAM = 0x143a27, HELMET = 0x18294a, STEEL = 0x9aa3aa, WILLOW = 0xdcc38c;
-const KEEPER_GLOVE = 0xb24a2c, SUN_HAT = 0xece9dd;
+const PAD = 0xe5dfd1, GLOVE = 0xe7e3d8, TEAM = 0x143a27, HELMET = 0x18294a, STEEL = 0x9aa3aa;
+const KEEPER_GLOVE = 0x884026, SUN_HAT = 0xece9dd;
 // the one head of hair, as it grew and darkened twice
 const HAIR_TINTS = [0xffffff, 0x6a5a50, 0x2e2a28];
 // three skins, and the hair that goes with each
@@ -204,19 +205,55 @@ function mesh(geo, material, { at = [0, 0, 0], scale = [1, 1, 1], rot = null, sh
 const geos = {};
 function shared(name, make) { return geos[name] || (geos[name] = make()); }
 
+// Six stitched panels, vent eyelets and the club shield. The front of a
+// Three.js sphere is a quarter-turn around its UV map.
+function headwear(helmet) {
+  const id = helmet ? 'helmetPanels' : 'capPanels';
+  if (kitMats.has(id)) return kitMats.get(id);
+  const c = document.createElement('canvas');
+  c.width = 1536; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = helmet ? '#192b50' : '#14432f';
+  g.fillRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 6; i++) {
+    const x = i * 256;
+    g.fillStyle = '#0004'; g.fillRect(x, 0, 4, 512);
+    g.fillStyle = '#ffffff27'; g.fillRect(x + 4, 0, 3, 512);
+    for (const y of helmet ? [185, 256] : [236]) {
+      g.fillStyle = '#071324'; g.strokeStyle = '#526072'; g.lineWidth = 4;
+      g.beginPath(); g.ellipse(x + 128, y, 13, 10, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+  }
+  g.fillStyle = '#071524'; g.fillRect(0, 490, c.width, 22);
+  g.fillStyle = '#cfaf6f'; g.fillRect(0, 491, c.width, 4);
+  g.translate(384, helmet ? 381 : 394);
+  g.fillStyle = '#e9bf75';
+  g.beginPath(); g.moveTo(-39, -36); g.lineTo(0, -44); g.lineTo(39, -36);
+  g.quadraticCurveTo(39, 26, 0, 46); g.quadraticCurveTo(-39, 26, -39, -36); g.fill();
+  g.strokeStyle = '#13294a'; g.lineWidth = 4;
+  g.beginPath(); g.arc(0, -3, 23, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.moveTo(-13, -22); g.bezierCurveTo(12, -13, -14, 8, 13, 16); g.stroke();
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  const m = new THREE.MeshStandardMaterial({ map, roughness: helmet ? 0.5 : 0.86 });
+  kitMats.set(id, m);
+  return m;
+}
+
 // What is worn on the head, in the head's axes and fitted to its size.
 function buildHeadgear(kind) {
   const H = model.head;
   const g = new THREE.Group();
   if (kind === 'helmet') {
-    const shell = mat(HELMET, 0.32, { metalness: 0.15 });
+    const shell = mat(HELMET, 0.41, { metalness: 0.1 });
     const rx = H.halfW + 0.017, rz = (H.front - H.back) / 2 + 0.022, ry = 0.124;
     // the bowl sits tipped back: clear of the brow in front, low on the nape behind
     const bowl = new THREE.Group();
     bowl.position.set(0, H.top + 0.018 - ry, (H.front + H.back) / 2 - 0.006);
     bowl.rotation.x = -0.26;
     const dome = shared('dome', () => new THREE.SphereGeometry(1, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.57));
-    bowl.add(mesh(dome, shell, { scale: [rx, ry, rz], shadow: true }));
+    bowl.add(mesh(dome, headwear(true), { scale: [rx, ry, rz], shadow: true }));
     bowl.add(mesh(BALL_LOW, shell, { at: [0, -0.014, rz + 0.018], scale: [rx * 0.78, 0.008, 0.052], rot: [0.14, 0, 0], shadow: true })); // peak
     g.add(bowl);
     // the grille: bars round the face below the eyes, held by two uprights
@@ -228,7 +265,13 @@ function buildHeadgear(kind) {
       g.add(mesh(bar, steel, { at: [0, H.eyeY - drop, back], scale: [wide * k, 0.105, (reach - back) * k] }));
     });
     const strut = shared('strut', () => new THREE.CylinderGeometry(0.0034, 0.0034, 1, 6));
-    for (const sx of [-1, 1]) g.add(mesh(strut, steel, { at: [sx * (wide - 0.002), H.eyeY - 0.045, back + 0.012], scale: [1, 0.12, 1], rot: [0, 0, sx * 0.1] }));
+    for (const sx of [-1, 1]) {
+      g.add(mesh(strut, steel, { at: [sx * (wide - 0.002), H.eyeY - 0.045, back + 0.012], scale: [1, 0.12, 1], rot: [0, 0, sx * 0.1] }));
+      g.add(mesh(strut, steel, { at: [sx * wide * 0.49, H.eyeY - 0.064, back + (reach - back) * 0.8],
+        scale: [0.78, 0.078, 0.78], rot: [0.17, 0, -sx * 0.08] }));
+      g.add(mesh(BALL_LOW, shell, { at: [sx * (wide - 0.016), H.eyeY - 0.012, -0.008], scale: [0.017, 0.056, 0.044] }));
+      g.add(mesh(BALL_LOW, steel, { at: [sx * wide, H.eyeY - 0.01, 0.01], scale: [0.006, 0.009, 0.009] }));
+    }
     return g;
   }
   if (kind !== 'cap' && kind !== 'hat') return g;
@@ -244,7 +287,7 @@ function buildHeadgear(kind) {
     g.add(mesh(shared('brim', () => new THREE.CylinderGeometry(1, 1, 1, 32)), cloth, { at: [0, rim + 0.002, cz], scale: [rx + 0.078, 0.007, rz + 0.078], shadow: true }));
   } else {
     const cloth = mat(TEAM, 0.86);
-    g.add(mesh(crown, cloth, { at: [0, rim, cz], scale: [rx, ry, rz], shadow: true }));
+    g.add(mesh(crown, headwear(false), { at: [0, rim, cz], scale: [rx, ry, rz], shadow: true }));
     g.add(mesh(BALL_LOW, cloth, { at: [0, rim + 0.006, front + 0.04], scale: [rx * 0.8, 0.006, 0.06], rot: [0.17, 0, 0], shadow: true })); // peak
   }
   return g;
@@ -255,39 +298,110 @@ function buildGlove(kind) {
   const g = new THREE.Group();
   if (kind === 'batting') {
     const white = mat(GLOVE, 0.8);
-    g.add(mesh(BALL_LOW, white, { scale: [0.056, 0.066, 0.058], shadow: true }));
-    // the padded rolls across the back of the fingers
-    for (let i = 0; i < 4; i++) g.add(mesh(BALL_LOW, white, { at: [0, -0.034 + i * 0.024, 0.044], scale: [0.054, 0.014, 0.026] }));
-    g.add(mesh(shared('cuff', () => new THREE.CylinderGeometry(0.041, 0.036, 0.07, 12)), mat(HELMET, 0.8), { at: [0, -0.085, 0] }));
+    const palm = shared('glove', () => rigidTube([
+      { y: -0.06, rx: 0.037, rz: 0.031 }, { y: -0.032, rx: 0.049, rz: 0.042, sq: 3 },
+      { y: 0.033, rx: 0.052, rz: 0.04, sq: 3 }, { y: 0.052, rx: 0.035, rz: 0.028 },
+    ], 16));
+    g.add(mesh(palm, mat(0xb1aaa0), { shadow: true }));
+    // Each foam roll wraps a finger from the knuckle towards the palm.
+    const roll = shared('roll', () => rigidTube([
+      { y: -0.047, rx: 0.009, rz: 0.015, cz: -0.023 }, { y: -0.036, rx: 0.012, rz: 0.021, cz: -0.004 },
+      { y: 0.023, rx: 0.012, rz: 0.022, sq: 3 }, { y: 0.042, rx: 0.0115, rz: 0.021, cz: -0.01 },
+      { y: 0.05, rx: 0.011, rz: 0.017, cz: -0.05 }, { y: 0.04, rx: 0.009, rz: 0.012, cz: -0.073 },
+    ], 12));
+    for (let i = 0; i < 4; i++) {
+      g.add(mesh(roll, white, { at: [(i - 1.5) * 0.025, 0.002, 0.039], scale: [1, i ? 1 : 0.87, 1] }));
+    }
+    g.add(mesh(BALL_LOW, white, { at: [0.028, -0.011, -0.039], scale: [0.025, 0.05, 0.022], rot: [0, 0, 0.84] }));
+    const cuff = shared('cuff', () => new THREE.CylinderGeometry(0.042, 0.036, 0.065, 18));
+    g.add(mesh(cuff, mat(HELMET, 0.8), { at: [0, -0.083, 0] }));
+    g.add(mesh(cuff, white, { at: [0, -0.089, 0], scale: [1.02, 0.23, 1.02] }));
   } else {
     const leather = mat(KEEPER_GLOVE, 0.75);
-    g.add(mesh(BALL_LOW, leather, { at: [0, 0.03, 0], scale: [0.066, 0.092, 0.036], shadow: true }));
-    g.add(mesh(BALL_LOW, leather, { at: [0.05, -0.005, 0.01], scale: [0.024, 0.045, 0.024] }));
-    g.add(mesh(shared('cuff', () => new THREE.CylinderGeometry(0.037, 0.034, 0.06, 12)), mat(GLOVE, 0.8), { at: [0, -0.07, 0], scale: [1.15, 1.2, 1.15] }));
+    const palm = shared('keeperPalm', () => rigidTube([
+      { y: -0.05, rx: 0.04, rz: 0.031 }, { y: -0.025, rx: 0.058, rz: 0.032, sq: 2.6 },
+      { y: 0.045, rx: 0.065, rz: 0.027, sq: 3 }, { y: 0.067, rx: 0.055, rz: 0.023 },
+    ], 16));
+    const finger = shared('keeperFinger', () => rigidTube([
+      { y: 0.025, rx: 0.016, rz: 0.027 }, { y: 0.075, rx: 0.017, rz: 0.021 },
+      { y: 0.112, rx: 0.016, rz: 0.017, cz: 0.016 }, { y: 0.123, rx: 0.01, rz: 0.009, cz: 0.021 },
+    ], 10));
+    g.add(mesh(palm, leather, { shadow: true }));
+    for (let i = 0; i < 4; i++) {
+      g.add(mesh(finger, leather, { at: [(i - 1.5) * 0.031, 0, 0], scale: [1, [0.83, 0.97, 1, 0.94][i], 1], rot: [0, 0, (1.5 - i) * 0.06] }));
+    }
+    g.add(mesh(BALL_LOW, leather, { at: [0.054, 0.007, 0.016], scale: [0.024, 0.055, 0.025], rot: [0.38, 0, -0.53] }));
+    const cuff = shared('keeperCuff', () => new THREE.CylinderGeometry(0.044, 0.052, 0.078, 18));
+    g.add(mesh(cuff, mat(GLOVE, 0.8), { at: [0, -0.075, 0] }));
+    g.add(mesh(cuff, mat(TEAM, 0.8), { at: [0, -0.09, 0], scale: [1.09, 0.23, 1.09] }));
   }
   return g;
 }
 
 // batting pad, in the shin's frame: y from the knee down to the ankle, z forward
 function buildPad() {
-  const ribs = (th) => (Math.sin(th) > 0.15 ? 1 + 0.06 * Math.cos(9 * (th - Math.PI / 2)) : 1);
-  const geo = shared('pad', () => rigidTube([
-    { y: -0.135, rx: 0.048, rz: 0.024, cz: 0.05, sq: 2.6 }, { y: -0.12, rx: 0.06, rz: 0.032, cz: 0.05, sq: 2.6 },
-    { y: -0.05, rx: 0.069, rz: 0.038, cz: 0.047, sq: 2.6 }, { y: -0.03, rx: 0.074, rz: 0.049, cz: 0.045, sq: 2.4 },
-    { y: -0.008, rx: 0.07, rz: 0.04, cz: 0.045, sq: 2.4 }, { y: 0.014, rx: 0.076, rz: 0.052, cz: 0.044, sq: 2.4 },
-    { y: 0.038, rx: 0.07, rz: 0.04, cz: 0.044, sq: 2.4 }, { y: 0.06, rx: 0.075, rz: 0.05, cz: 0.043, sq: 2.4 },
-    { y: 0.085, rx: 0.071, rz: 0.043, cz: 0.04, sq: 2.6, rib: ribs }, { y: 0.22, rx: 0.068, rz: 0.042, cz: 0.036, sq: 2.6, rib: ribs },
-    { y: 0.36, rx: 0.061, rz: 0.04, cz: 0.03, sq: 2.6, rib: ribs }, { y: 0.415, rx: 0.058, rz: 0.046, cz: 0.036, sq: 2.4 },
-    { y: 0.43, rx: 0.05, rz: 0.038, cz: 0.036, sq: 2.4 },
-  ], 36));
-  return mesh(geo, mat(PAD, 0.72), { shadow: true });
+  const ribs = (th) => (Math.sin(th) > 0.15 ? 1 + 0.085 * Math.cos(16 * th) : 1);
+  const geo = shared('pad', () => {
+    const rings = [
+      { y: -0.135, rx: 0.048, rz: 0.024, cz: 0.05, sq: 2.6 }, { y: -0.12, rx: 0.06, rz: 0.032, cz: 0.05, sq: 2.6 },
+      { y: -0.05, rx: 0.069, rz: 0.038, cz: 0.047, sq: 2.6 }, { y: -0.03, rx: 0.074, rz: 0.049, cz: 0.045, sq: 2.4 },
+      { y: -0.008, rx: 0.07, rz: 0.04, cz: 0.045, sq: 2.4 }, { y: 0.014, rx: 0.076, rz: 0.052, cz: 0.044, sq: 2.4 },
+      { y: 0.038, rx: 0.07, rz: 0.04, cz: 0.044, sq: 2.4 }, { y: 0.06, rx: 0.075, rz: 0.05, cz: 0.043, sq: 2.4 },
+      { y: 0.085, rx: 0.071, rz: 0.043, cz: 0.04, sq: 2.6, rib: ribs }, { y: 0.22, rx: 0.068, rz: 0.042, cz: 0.036, sq: 2.6, rib: ribs },
+      { y: 0.36, rx: 0.061, rz: 0.04, cz: 0.03, sq: 2.6, rib: ribs }, { y: 0.415, rx: 0.058, rz: 0.046, cz: 0.036, sq: 2.4 },
+      { y: 0.43, rx: 0.05, rz: 0.038, cz: 0.036, sq: 2.4 },
+    ];
+    const n = 96;
+    const pad = rigidTube(rings, n);
+    // Shade the piping, seams across the knee and valleys between cane strips.
+    const colors = [];
+    for (let i = 0; i < pad.attributes.position.count; i++) {
+      const ring = Math.floor(i / n);
+      const relief = rings[ring]?.rib ? ribs(i * 2 * Math.PI / n) : 1;
+      const shade = [2, 4, 6, 8, 11].includes(ring) ? 0.58 : Math.min(1, 1 + (relief - 1) * 4);
+      colors.push(shade, shade, shade);
+    }
+    pad.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return pad;
+  });
+  const pad = mesh(geo, mat(PAD, 0.66, { vertexColors: true }), { shadow: true });
+  const strap = shared('strap', () => new THREE.CylinderGeometry(1, 1, 1, 24, 1, true));
+  for (const y of [0.115, 0.304]) {
+    pad.add(mesh(strap, mat(0xc5c4ba), { at: [0, y, -0.014], scale: [0.075, 0.039, 0.084] }));
+  }
+  return pad;
+}
+
+// The willow grain runs the length of the blade. Lay both faces over the
+// same grain so the edge and toe meet it at their actual cut in the wood.
+function willow() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 1024;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#e8ce98'; g.fillRect(0, 0, 256, 1024);
+  for (let i = -20; i < 280; i++) {
+    const x = i + 3.8 * Math.sin(i * 0.09);
+    g.strokeStyle = i % 21 === 0 ? '#905e3066' : i % 3 === 1 ? '#fff2ca44' : '#ad6e3224';
+    g.lineWidth = i % 21 === 0 ? 2 : 1;
+    g.beginPath(); g.moveTo(x, 0);
+    g.bezierCurveTo(x + 17, 350, x - 3, 520, x + 8, 1024); g.stroke();
+  }
+  g.fillStyle = '#152d42'; g.fillRect(0, 998, 256, 26);
+  g.beginPath(); g.moveTo(15, 90); g.lineTo(241, 90); g.lineTo(241, 236);
+  g.lineTo(128, 310); g.lineTo(15, 236); g.fill();
+  g.fillStyle = '#b02632'; g.fillRect(15, 109, 226, 18);
+  g.fillStyle = '#f4ebdc'; g.textAlign = 'center'; g.font = 'bold 56px Georgia'; g.fillText('SL', 128, 222);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  return new THREE.MeshStandardMaterial({ map, roughness: 0.54, flatShading: true });
 }
 
 // the bat hangs from the top of its handle along -y, its flat face toward +z
 function buildBat() {
   const g = new THREE.Group();
   const handle = shared('handle', () => new THREE.CylinderGeometry(0.0165, 0.0165, 0.3, 12).translate(0, -0.15, 0));
-  g.add(mesh(handle, mat(0x8f1a2b, 0.9)));
+  g.add(mesh(handle, mat(0x8f1a2b, 0.9), { shadow: true }));
   const blade = shared('blade', () => {
     // each section: half-width, thickness at the edges, depth of the spine
     const sections = [[-0.272, 0.02, 0.012, 0.018], [-0.31, 0.054, 0.013, 0.023], [-0.6, 0.054, 0.016, 0.048],
@@ -304,11 +418,13 @@ function buildBat() {
     idx.push(0, 1, 2, 0, 2, 3, 0, 3, 4, L, L + 2, L + 1, L, L + 3, L + 2, L, L + 4, L + 3);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos.flat(), 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(pos.flatMap(([x, y]) => [0.5 + x / 0.108, (y + 0.86) / 0.588]), 2));
     geo.setIndex(idx);
     geo.computeVertexNormals();
     return geo;
   });
-  g.add(mesh(blade, mat(WILLOW, 0.6, { flatShading: true }), { shadow: true }));
+  if (!kitMats.has('willow')) kitMats.set('willow', willow());
+  g.add(mesh(blade, kitMats.get('willow'), { shadow: true }));
   return g;
 }
 
@@ -365,11 +481,18 @@ class Figure {
       part.bind(this.skeleton, IDENTITY);
       return part;
     };
-    // the body's three runs of triangles: head and neck, left hand, right hand
-    this.skin = M.skin[tone.skin];
-    const hand = look.hands === 'bare' ? this.skin : M.hidden;
-    this.body = wear('body', [this.skin, hand, hand]);
-    wear('suit', look.suit === 'umpire' ? M.umpire : [M.whites, M.whites]);
+    // Umpires keep their long sleeves. Players have a short sleeve with a
+    // full arm mesh underneath and swap the hands for gloves where needed.
+    const umpire = look.suit === 'umpire';
+    const skin = M.skin[tone.skin];
+    this.skin = model.kit.face(tone.skin, look.beard ?? 0.1);
+    const shape = umpire ? 'body' : ['squareJaw', 'longFace', 'fullFace', 'body'][look.index % 4];
+    this.body = wear(shape, [this.skin, umpire ? skin : M.hidden, umpire ? skin : M.hidden]);
+    if (umpire) wear('suit', M.umpire);
+    else {
+      wear('arms', [skin, look.hands === 'bare' ? skin : M.hidden]);
+      wear(look.power ? 'power' : 'lean', [model.kit.shirt(look.index, look.bat), M.whites]);
+    }
     wear('shoes', M.shoes);
     this.face = [wear('eyes', M.eyes, false), wear('brows', M.brows, false), wear('lashes', M.lashes, false)];
     // a helmet leaves no room for hair to show, and would have it poking through
@@ -392,6 +515,18 @@ class Figure {
     this.shadow.scale.set(1.15, 1, 0.95);
     this.shadow.renderOrder = 1;
     this.group.add(this.shadow);
+    this.casters = [];
+    this.root.traverse((o) => { if (o.castShadow) this.casters.push(o); });
+    this.shadowBounds = new THREE.Sphere();
+  }
+
+  /** Skip off-screen players in the shadow maps, allowing for the full
+   * length of a shadow cast by a raised hand. */
+  updateShadows(frustum) {
+    this.shadowBounds.copy(this.bounds).applyMatrix4(this.root.matrix);
+    this.shadowBounds.radius += 3.6;
+    const visible = frustum.intersectsSphere(this.shadowBounds);
+    for (const part of this.casters) part.castShadow = visible;
   }
 
   /** Where the figure stands, which way it faces and how big it is; null for the pitch's own axes. */
@@ -411,13 +546,9 @@ class Figure {
     const fs = frames(pose);
     for (let i = 0; i < fs.length; i++) setFrame(this.bones[i].matrix, fs[i]);
     if (this.bat && pose.bat) {
-      // y up the handle, z (the face) toward the bowler as far as the bat's line allows
-      const d = pose.bat.dir, up = [-d[0], -d[1], -d[2]];
-      let face = sub([-1, 0, 0], [d[0] * -d[0], d[1] * -d[0], d[2] * -d[0]]);
-      if (Math.hypot(face[0], face[1], face[2]) < 0.05) face = [0, 1, 0];
-      const x = cross(up, face), xl = Math.hypot(x[0], x[1], x[2]);
-      const xs = [x[0] / xl, x[1] / xl, x[2] / xl];
-      setFrame(this.bat.matrix, { o: pose.bat.top, x: xs, y: up, z: cross(xs, up) });
+      const { top, dir, edge } = pose.bat;
+      const up = [-dir[0], -dir[1], -dir[2]];
+      setFrame(this.bat.matrix, { o: top, x: edge, y: up, z: cross(edge, up) });
     }
     this.root.updateMatrixWorld(true);
     SCRATCH.set(pose.hipC[0], pose.hipC[1], 0).applyMatrix4(this.root.matrix);
@@ -437,7 +568,7 @@ class Figure {
 /** Needs loadFigures() to have resolved. */
 export class Batter {
   constructor() {
-    this.figure = new Figure({ tone: 1, head: 'helmet', hands: 'batting', pads: true, bat: true });
+    this.figure = new Figure({ tone: 1, index: 1, power: true, beard: 1, head: 'helmet', hands: 'batting', pads: true, bat: true });
     this.group = this.figure.group;
     this.plan = null;
     this.pose(0);
@@ -446,11 +577,11 @@ export class Batter {
   /**
    * plan: null for an idle stance, or
    *   { release, contact, plane, shot, kind: 'vertical'|'horizontal'|'none',
-   *     attack, bat: { y, z } }  times in seconds, distances in pitch axes
+   *     attack, bat: { y, z }, beaten, contactHeight }  times in seconds, distances in pitch axes
    */
   setPlan(plan) { this.plan = plan; }
 
-  pose(t, clock = 0) { this.figure.apply(batterPose(this.plan, t, clock)); }
+  pose(t, clock = 0, ball = null) { this.figure.apply(batterPose(this.plan, t, clock, ball)); }
 
   setFirstPerson(on) { this.figure.setHeadVisible(!on); }
 }
@@ -466,32 +597,51 @@ function toOwn(place, p) {
 /** A right-arm fast bowler, sized to the height the ball is let go from. */
 export class Bowler {
   constructor() {
-    this.figure = new Figure({ tone: 0, head: 'bare', hands: 'bare' }, null, 1);
+    this.figure = new Figure({ tone: 0, index: 0, power: true, beard: 0.84, head: 'bare', hands: 'bare' }, null, 1);
     this.group = this.figure.group;
     this.setRelease([PITCH.crease, 0.45, 2.15]);
     this.pose(-10);
   }
 
-  /** Where the ball leaves the hand, in pitch axes. */
-  setRelease(p) {
+  /** Position and velocity at the handoff, in pitch axes. */
+  setRelease(p, velocity) {
     this.scale = bowlerScale(p[2]);
     this.release = [p[0] / this.scale, p[1] / this.scale, p[2] / this.scale];
+    this.velocity = velocity?.map(v => v / this.scale);
+    const launch = bowlerPose(this.release, 0, 0, this.velocity);
+    const hand = setFrame(new THREE.Matrix4(), frames(launch)[IDX.handR]);
+    this.inverseGrip = new THREE.Quaternion().setFromRotationMatrix(hand.premultiply(TO_SCENE)).invert();
     this.figure.setPlace({ at: [0, 0], facing: Math.PI / 2, scale: this.scale });
   }
 
   pose(t, clock = 0) {
-    this.last = bowlerPose(this.release, t, clock);
+    this.last = bowlerPose(this.release, t, clock, this.velocity);
     this.figure.apply(this.last);
   }
 
   /** Where the ball is while it is still in the hand, in pitch axes. */
   ball() { return heldBall(this.last).map((x) => x * this.scale); }
+
+  /** Rotate the seam with the palm. Over the fingertip roll, transfer to
+   * the launch orientation and spin, evaluated backwards from release. */
+  orientBall(rotation, t, spin) {
+    const hand = this.figure.bones[IDX.handR].matrix;
+    const palm = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().multiplyMatrices(TO_SCENE, hand));
+    const roll = this.last.releaseRoll;
+    const relative = palm.multiply(this.inverseGrip).slerp(new THREE.Quaternion(), roll);
+    if (spin && roll > 0) {
+      const axis = new THREE.Vector3(-spin[1], spin[2], -spin[0]);
+      const angle = t * roll * axis.length();
+      if (angle) relative.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.normalize(), angle));
+    }
+    rotation.premultiply(relative);
+  }
 }
 
 // ----------------------------------------------------------------- non-striker
 export class NonStriker {
   constructor() {
-    this.figure = new Figure({ tone: 2, head: 'helmet', hands: 'batting', pads: true, bat: true });
+    this.figure = new Figure({ tone: 2, index: 2, head: 'helmet', hands: 'batting', pads: true, bat: true });
     this.group = this.figure.group;
     this.pose(-10);
   }
@@ -528,6 +678,7 @@ export class Umpires {
 export class Fielders {
   constructor(field) {
     this.group = new THREE.Group();
+    this.caught = new THREE.Vector3();
     this.who = {};
     this.plans = {};
     const set = FIELDS[field] || FIELDS.slips;
@@ -537,7 +688,7 @@ export class Fielders {
       const kind = id === 'keeper' ? 'keeper' : id.startsWith('slip') || id === 'gully' ? 'close' : far ? 'deep' : 'ring';
       const place = { at, facing: Math.atan2(-at[1], CREASE - at[0]), scale: 0.95 + ((i * 7) % 5) * 0.022 };
       const figure = new Figure({
-        tone: (i * 2 + 1) % 3,
+        tone: (i * 2 + 1) % 3, index: i + 3, power: i % 3 !== 1, beard: (i * 0.37) % 1,
         head: kind === 'deep' && i % 2 ? 'hat' : 'cap',
         hands: kind === 'keeper' ? 'keeping' : 'bare', pads: kind === 'keeper',
       }, place, i >> 1);
@@ -575,8 +726,15 @@ export class Fielders {
 
   /** ball: where the ball is in pitch axes, for everyone to watch. */
   pose(t, clock = 0, ball = null) {
+    this.holding = false;
     for (const [id, f] of Object.entries(this.who)) {
-      f.figure.apply(fielderPose(f.kind, this.plans[id] || null, t, { clock, who: f.who, ball: ball ? toOwn(f.place, ball) : null }));
+      const plan = this.plans[id];
+      const p = fielderPose(f.kind, plan, t, { clock, who: f.who, ball: ball ? toOwn(f.place, ball) : null });
+      f.figure.apply(p);
+      if (plan?.point && t >= plan.time) {
+        this.caught.fromArray(p.L.hand).lerp(SCRATCH.fromArray(p.R.hand), 0.5).applyMatrix4(f.figure.root.matrix);
+        this.holding = true;
+      }
     }
   }
 

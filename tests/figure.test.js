@@ -44,7 +44,7 @@ test('model: bound in a pose the solver could have made', () => {
 
 test('model: every mesh is whole, inside the file, and every vertex belongs to bones', () => {
   const names = Object.keys(info.meshes);
-  assert.deepEqual(names.sort(), ['body', 'brows', 'eyes', 'hair', 'lashes', 'shoes', 'suit']);
+  assert.deepEqual(names.sort(), ['arms', 'body', 'brows', 'eyes', 'hair', 'lashes', 'shoes', 'suit']);
   for (const [name, m] of Object.entries(info.meshes)) {
     const pos = new Float32Array(buf, m.position, m.vertices * 3);
     const index = m.index32 ? new Uint32Array(buf, m.index, m.triangles * 3) : new Uint16Array(buf, m.index, m.triangles * 3);
@@ -70,6 +70,7 @@ test('model: every mesh is whole, inside the file, and every vertex belongs to b
     if (m.groups.length) assert.equal(covered, index.length, `${name}: its groups cover every triangle`);
   }
   assert.deepEqual(info.meshes.body.groups.map((g) => g.name), ['head', 'handL', 'handR']);
+  assert.deepEqual(info.meshes.arms.groups.map((g) => g.name), ['arms', 'fingers']);
   assert.deepEqual(info.meshes.suit.groups.map((g) => g.name), ['shirt', 'trousers']);
 });
 

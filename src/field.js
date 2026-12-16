@@ -1,7 +1,7 @@
 // Where the fielders stand, and where the ball goes after it reaches the
 // batter. Pure logic: positions and paths in pitch axes (x toward the batter's
 // end, y toward the off side, z up, metres).
-import { BALL, PITCH } from './physics.js';
+import { BALL, PITCH, quatIntegrate } from './physics.js';
 
 const S = PITCH.length;
 const G = 9.80665;
@@ -58,6 +58,49 @@ const PACE = { 0: [7, 4], 1: [14, 6], 2: [20, 8], 3: [22, 8], 4: [31, 4], 6: [35
 
 function sample(t, p, v, q) {
   return { t, p: p.slice(), v: v.slice(), q, speed: Math.hypot(v[0], v[1], v[2]), cs: 0, cd: 0, after: true };
+}
+
+// Rotate the seam along the existing post-contact path. Preserve spin on a
+// take by the keeper, allow an initial skid off the bat and tend to v/r on
+// the turf. Subdivide the visual samples to keep each rotation below pi,
+// otherwise shortest-arc interpolation makes fast rolling appear backwards.
+function postContactSpin(samples, incoming) {
+  const first = samples.findIndex((s) => s.after);
+  if (first <= 0) return samples;
+  const out = samples.slice(0, first);
+  const [vx, vy] = samples[first].v;
+  const initial = Math.min(60 / (Math.hypot(vx, vy) || 1), 0.25 / BALL.radius);
+  let spin = incoming || [-vy * initial, vx * initial, 0];
+  for (let i = first; i < samples.length; i++) {
+    const a = samples[i - 1], b = samples[i], dt = b.t - a.t;
+    if (b.p[2] <= BALL.radius + 1e-5) {
+      const rolling = [-b.v[1] / BALL.radius, b.v[0] / BALL.radius, 0];
+      const grip = Math.abs(b.v[2]) < 0.01 ? 1 : 0.28;
+      spin = spin.map((w, j) => w + (rolling[j] - w) * grip);
+    }
+    const n = Math.max(1, Math.ceil(Math.hypot(...spin) * dt / 2.6));
+    for (let k = 1; k <= n; k++) {
+      const q = quatIntegrate(out[out.length - 1].q, spin, dt / n);
+      if (k === n) out.push({ ...b, q });
+      else out.push(sample(a.t + dt * k / n, a.p.map((p, j) => p + (b.p[j] - p) * k / n), b.v, q));
+    }
+  }
+  return out;
+}
+
+/** A short ricochet after striking the wicket. Evaluated from time alone so
+ * the follow-through also plays backwards when the user scrubs. */
+export function offStumps(p, v, elapsed) {
+  const side = p[1] > 0 ? 1 : -1;
+  const t = Math.max(0, elapsed);
+  const speed = Math.min(6, Math.abs(v[0]) * 0.19);
+  const up = 0.6 + speed * 0.19;
+  const flight = (up + Math.sqrt(up * up + 2 * G * Math.max(0, p[2] - BALL.radius))) / G;
+  const t2 = Math.max(0, t - flight);
+  const carry = Math.min(t, flight) + 0.45 * t2;
+  const z = t <= flight ? p[2] + up * t - 0.5 * G * t * t
+    : BALL.radius + Math.max(0, 0.32 * (G * flight - up) * t2 - 0.5 * G * t2 * t2);
+  return [p[0] + speed * carry, p[1] + side * carry * 1.4, z];
 }
 
 // free flight with a little drag, then skidding along the turf
@@ -120,15 +163,15 @@ export function flightAfter(sim, outcome, field, rng) {
   const c = outcome.contact;
   const q = c.q || main[0].q;
   const speedIn = Math.hypot(c.v[0], c.v[1], c.v[2]);
+  const untouched = outcome.quality === 'none' || outcome.quality === 'miss';
+  const hitPad = res.how === 'lbw' || res.how === 'pad';
   const done = (samples, extra = {}) => ({
-    samples, contactTime: c.t, stumpsTime: null, caughtBy: null,
+    samples: postContactSpin(samples, untouched && !hitPad ? c.w : null), contactTime: c.t, stumpsTime: null, caughtBy: null,
     endTime: samples[samples.length - 1].t, ...extra,
   });
   const spread = (centre, width) => centre + (rng() * 2 - 1) * width;
 
   // ---- nothing in the way: the ball as simulated, then on to the keeper
-  const untouched = outcome.quality === 'none' || outcome.quality === 'miss';
-  const hitPad = res.how === 'lbw' || res.how === 'pad';
   if (untouched && !hitPad) {
     if (res.wicket === 'bowled' && sim.main.hitStumps) {
       return done(main.slice(), { stumpsTime: main[main.length - 1].t });

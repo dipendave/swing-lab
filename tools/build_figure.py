@@ -308,9 +308,28 @@ class Mesh:
                 self.groups.append({'name': nm, 'start': int(idx[0]) * 3, 'count': int(len(idx)) * 3})
 
 
-def main():
-    data, pack, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    os.makedirs(out, exist_ok=True)
+def append_mesh(blob, manifest, m):
+    def put(arr):
+        while len(blob) % 4:
+            blob.append(0)
+        start = len(blob)
+        blob.extend(arr.tobytes())
+        return start
+
+    idx, wt = top4(m.W)
+    big = len(m.pos) > 65535
+    manifest['meshes'][m.name] = {
+        'vertices': int(len(m.pos)), 'triangles': int(len(m.tris)),
+        'position': put(m.pos.astype('<f4')),
+        'normal': put(np.clip(np.round(m.normal * 127), -127, 127).astype(np.int8)),
+        'uv': put(m.uv.astype('<f4')),
+        'skinIndex': put(idx), 'skinWeight': put(wt),
+        'index': put(m.tris.astype('<u4' if big else '<u2')), 'index32': big,
+        'groups': m.groups,
+    }
+
+
+def base_body(data):
     T = os.path.join(data, 'targets', 'macrodetails')
 
     body, body_uv, faces, groups = read_obj(os.path.join(data, '3dobjs', 'base.obj'))
@@ -333,6 +352,25 @@ def main():
     def J(bone, end='head'):
         b = skel['bones'][bone]
         return joints[b[end]]
+
+    return body, body_uv, faces, groups, W, J
+
+
+def bare_arms(pos, uv, faces, groups, weights):
+    """Include the elbow and forearm skin hidden by the original long sleeves."""
+    arm = np.isin(np.argmax(weights, axis=1), [BI[b + side] for b in ('arm', 'fore', 'hand') for side in 'LR'])
+    keep = [g == 'body' and all(arm[c[0]] for c in f) for f, g in zip(faces, groups)]
+    mesh = Mesh('arms', pos, uv, faces, weights, keep)
+    # Keep the forearm under the cuff when swapping the bare hand for a glove.
+    fingers = np.isin(np.argmax(mesh.W, axis=1), [BI['handL'], BI['handR']])
+    mesh.order_by((fingers[mesh.tris].sum(axis=1) >= 2).astype(int), ['arms', 'fingers'])
+    return mesh
+
+
+def main():
+    data, pack, out = sys.argv[1], sys.argv[2], sys.argv[3]
+    os.makedirs(out, exist_ok=True)
+    body, body_uv, faces, groups, W, J = base_body(data)
 
     # ---- what is worn
     suit = read_mhclo(os.path.join(pack, 'clothes', 'male_casualsuit01', 'male_casualsuit01.mhclo'))
@@ -411,7 +449,7 @@ def main():
     for m in (m_eyes, m_brows, m_lashes, m_hair):  # they belong to the head, all of them
         m.W[:] = 0
         m.W[:, BI['head']] = 1
-    meshes = [m_body, m_suit, m_shoes, m_eyes, m_brows, m_lashes, m_hair]
+    meshes = [m_body, m_suit, m_shoes, m_eyes, m_brows, m_lashes, m_hair, bare_arms(bp, body_uv, faces, groups, W)]
 
     # ---- the joints the solver needs
     def pt(v):
@@ -472,27 +510,10 @@ def main():
     # ---- write
     blob = bytearray()
 
-    def put(arr):
-        while len(blob) % 4:
-            blob.append(0)
-        start = len(blob)
-        blob.extend(arr.tobytes())
-        return start
-
     manifest = {'bones': BONES, 'rig': {k: [round(float(x), 5) for x in v] for k, v in rig.items()},
                 'measure': {k: round(v, 4) for k, v in measure.items()}, 'meshes': {}}
     for m in meshes:
-        idx, wt = top4(m.W)
-        big = len(m.pos) > 65535
-        manifest['meshes'][m.name] = {
-            'vertices': int(len(m.pos)), 'triangles': int(len(m.tris)),
-            'position': put(m.pos.astype('<f4')),
-            'normal': put(np.clip(np.round(m.normal * 127), -127, 127).astype(np.int8)),
-            'uv': put(m.uv.astype('<f4')),
-            'skinIndex': put(idx), 'skinWeight': put(wt),
-            'index': put(m.tris.astype('<u4' if big else '<u2')), 'index32': big,
-            'groups': m.groups,
-        }
+        append_mesh(blob, manifest, m)
     with open(os.path.join(out, 'figure.bin'), 'wb') as f:
         f.write(bytes(blob))
 

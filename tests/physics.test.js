@@ -44,6 +44,44 @@ test('conventional swing weakens at low speed, and a bigger seam angle helps the
   assert.ok(csAt(wide, 60) > csAt(DEFAULTS, 60));
 });
 
+test('a steady new seam holds its side force until a narrow reversal window', () => {
+  // Grimshaw, Briggs & Atkins (2024), figs 6 and 12 and section 4.3.
+  const curve = swingCurve(DEFAULTS, range(108, 155, 1));
+  const plateau = curve.filter(p => p.kmh <= 134).map(p => p.cs);
+  assert.ok(Math.max(...plateau) < 1.05 * Math.min(...plateau));
+  const start = curve.find(p => p.cs < 0.28), finish = curve.find(p => p.cs < -0.08);
+  assert.ok(start && finish && finish.kmh - start.kmh < 0.05 * start.kmh);
+});
+
+test('a fast ball can switch from reverse to conventional as it loses airspeed', () => {
+  const cfg = cfgWith(c => { c.delivery.speedKmh = 143; c.delivery.length = 4; c.delivery.line = 12; });
+  const { main, metrics } = simulate(cfg);
+  assert.ok(main.samples[0].cs < -0.08);
+  assert.ok(main.samples[main.bounces[0].index - 1].cs > 0.25);
+  assert.ok(Math.abs(metrics.swing) < 0.025);
+});
+
+test('the curve uses the same wind, release direction and seam as the flight', () => {
+  for (const windDir of [0, 90, 180, 270]) {
+    const c = cfgWith(c => { c.weather.windKmh = 17; c.weather.windDir = windDir; });
+    const { aim, main } = simulate(c);
+    const [atRelease] = swingCurve(c, [c.delivery.speedKmh], aim);
+    const live = flowSnapshot(c, main.samples[0]);
+    for (const key of ['cs', 'cd', 'seamYaw']) assert.ok(Math.abs(live[key] - atRelease[key]) < 1e-10);
+    if (windDir === 0) assert.ok(atRelease.cs < 0);
+    if (windDir === 180) assert.ok(atRelease.cs > 0);
+  }
+});
+
+test('a straight seam tilted around the flight line starts without a spurious side force', () => {
+  for (const tilt of [-35, 35]) {
+    const c = cfgWith(c => { c.delivery.length = 10; c.seam.angle = 0; c.seam.tilt = tilt; });
+    const first = simulate(c).main.samples[0];
+    assert.ok(Math.abs(first.cs) < 1e-10);
+    assert.ok(Math.abs(flowSnapshot(c, first).seamYaw) < 1e-10);
+  }
+});
+
 test('new ball reverses only at express pace, and reverse is weaker than conventional', () => {
   const curve = swingCurve(DEFAULTS, range(100, 165, 1));
   const zero = curve.find((p) => p.cs < 0);
@@ -192,8 +230,12 @@ test('wind: a headwind slows the ball more than a tailwind', () => {
 
 test('tilted seam with backspin drifts toward the lean (Magnus)', () => {
   const lean = (t) => cfgWith((c) => { c.seam.angle = 0; c.seam.tilt = t; c.seam.spin = 25; c.delivery.length = 3; });
-  assert.ok(simulate(lean(30)).metrics.swing > 0.02);
-  assert.ok(simulate(lean(-30)).metrics.swing < -0.02);
+  for (const sign of [-1, 1]) {
+    const sim = simulate(lean(sign * 30));
+    assert.ok(sign * sim.metrics.swing > 0.02);
+    assert.ok(sign * sim.main.samples[0].clSide > 0.08);
+    assert.equal(sim.ref.samples[0].clSide, 0);
+  }
 });
 
 test('flow snapshot: conventional swing has a turbulent seam side and a laminar far side', () => {

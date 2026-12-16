@@ -111,7 +111,8 @@ function quatRotate(q, v) {
     v[2] + w * tz + (x * ty - y * tx),
   ];
 }
-function quatIntegrate(q, w, dt) {
+/** Advance a body orientation by a world-space angular velocity in rad/s. */
+export function quatIntegrate(q, w, dt) {
   const mag = len(w);
   const ang = mag * dt;
   if (ang < 1e-12) return q;
@@ -179,10 +180,13 @@ export function makeEnvironment(weather = {}) {
 // ------------------------------------------------------------------------ ball
 // Leather wear 0..1 maps to the critical Reynolds number of that hemisphere.
 // 0 is a new lacquered ball: its bare leather goes turbulent on its own at
-// about 137 km/h in still 18 C air. 1 is a badly scuffed 80-over ball that does
+// about 140 km/h in still 18 C air. 1 is a badly scuffed 80-over ball that does
 // so near 75 km/h. The equivalent sand-grain roughness follows from the fit to
 // Achenbach's rough-sphere data, Re_crit ~ 6000 / sqrt(k/d).
-const RE_CRIT_NEW = 1.82e5;
+// Fixed new balls switch abruptly between Re 180,000 and 215,000 depending
+// on the ball (Grimshaw, Briggs & Atkins 2024, §4.3). Use one representative
+// switch point. Variation from spin and seam wobble is resolved in flight.
+const RE_CRIT_NEW = 1.88e5;
 const RE_CRIT_WORN = 1.0e5;
 export function criticalReynolds(wear) {
   const w = clamp(wear, 0, 1);
@@ -195,11 +199,17 @@ export function relativeRoughness(wear) {
 
 export function makeBall({ wearOff = 0, wearLeg = 0, seamCondition = 100 } = {}) {
   const prom = clamp(seamCondition, 0, 100) / 100;
+  // Half-width of the transition as a fraction of critical Re. Scuffing
+  // introduces patches with different thresholds. The broadening with wear
+  // is an estimate, applied independently to each side.
+  const spread = wear => lerp(0.025, 0.16, smoothstep(0, 50, wear));
   return {
     // hemisphere A is the one the seam normal points into. With an upright
     // seam at release that is the off-side half; B is the leg-side half.
     reCritA: criticalReynolds(wearOff / 100),
     reCritB: criticalReynolds(wearLeg / 100),
+    spreadA: spread(wearOff),
+    spreadB: spread(wearLeg),
     kdA: relativeRoughness(wearOff / 100),
     kdB: relativeRoughness(wearLeg / 100),
     seamProminence: prom,
@@ -243,8 +253,6 @@ export const AERO = {
   seamBandOuter: Math.sin(16 * D2R), // outer stitch rows fade out
   tripLow: 300, // roughness Reynolds number where the seam starts to trip
   tripHigh: 1300, // ... and where it trips reliably
-  natLow: 0.84, // Re/Re_crit where natural transition starts to appear
-  natHigh: 1.16, // ... and where it is complete
   turbulenceGain: 60, // critical-Re sensitivity to free-stream turbulence
   kappaLaminar: 1.75, // suction strength, Cp = 1 - kappa sin^2(theta)
   kappaTurbulent: 2.2,
@@ -324,7 +332,7 @@ export function aeroCoefficients(env, ball, f, n, U, wantDetail = false) {
 
   for (let j = 0; j < NPSI; j++) {
     const en = CPSI[j] * an + SPSI[j] * bn;
-    let xMax = 0, tMax = 0;
+    let xMax = 0, tMax = 0, sideAtPeak = 0;
     for (let i = 0; i < NTH; i++) {
       const s = COST[i] * fn + SINT[i] * en; // sine of latitude from the seam plane
       const w = 1 - smoothstep(AERO.seamBandInner, AERO.seamBandOuter, Math.abs(s));
@@ -335,12 +343,13 @@ export function aeroCoefficients(env, ball, f, n, U, wantDetail = false) {
       const t = TH[i] <= 85 ? w * rek0 * SINT[i] : 0;
       _X[i] = x;
       _T[i] = t;
-      if (x > xMax) xMax = x;
+      if (x > xMax) { xMax = x; sideAtPeak = h; }
       if (t > tMax) tMax = t;
     }
 
     // natural (roughness / Reynolds number) transition
-    const eNat = smoothstep(AERO.natLow, AERO.natHigh, xMax);
+    const width = lerp(ball.spreadB, ball.spreadA, sideAtPeak);
+    const eNat = smoothstep(1 - width, 1 + width, xMax);
     let thNat = 90;
     if (eNat > 0) {
       const thr = Math.min(1, xMax * 0.999);
@@ -364,15 +373,12 @@ export function aeroCoefficients(env, ball, f, n, U, wantDetail = false) {
       }
     }
 
-    let pSeam, pNat;
-    if (thSeam <= thNat) {
-      pSeam = eSeam;
-      pNat = (1 - eSeam) * eNat;
-    } else {
-      pNat = eNat;
-      pSeam = (1 - eNat) * eSeam;
-    }
-    const pLam = 1 - pSeam - pNat;
+    // Within one strip step we cannot resolve which transition came
+    // first. Share the overlap smoothly as a wobbling seam sweeps past.
+    const seamFirst = smoothstep(-DTH, DTH, thNat - thSeam);
+    const pSeam = eSeam * (1 - eNat * (1 - seamFirst));
+    const pNat = eNat * (1 - eSeam * seamFirst);
+    const pLam = (1 - eSeam) * (1 - eNat);
     const thA = pSeam > 1e-6 ? turbulentSeparation(thSeam, _kd, _ws, false, prom) : 0;
     const thB = pNat > 1e-6 ? turbulentSeparation(thNat, _kd, _ws, true, prom) : 0;
     const k = j * 3;
@@ -538,20 +544,22 @@ function directionFrom(elev, azim) {
 //   tilt   : seam lean, + means the top of the seam leans toward the off side
 //   wobble : misalignment between the spin axis and the seam normal
 //   spin   : backspin, rev/s
-function releaseOrientation(azim, seam) {
+function releaseOrientation(azim, seam, elev = 0) {
   const yaw = azim + (seam.angle || 0) * D2R;
   const tilt = (seam.tilt || 0) * D2R;
   const wob = (seam.wobble || 0) * D2R;
-  const s = [Math.cos(yaw), Math.sin(yaw), 0];
+  // Lean about the seam's line down the delivery, including its slope.
+  // A straight seam then stays edge-on to the initial flight at any tilt.
+  const s = directionFrom(elev, yaw);
   const nh = [-Math.sin(yaw), Math.cos(yaw), 0];
-  const nNom = [nh[0] * Math.cos(tilt), nh[1] * Math.cos(tilt), -Math.sin(tilt)];
+  const nNom = sub(scale(nh, Math.cos(tilt)), scale(cross(s, nh), Math.sin(tilt)));
   const up = cross(s, nNom);
   // spin axis is the nominal seam normal; backspin makes the top of the ball move backward
   const omega = scale(nNom, -(seam.spin || 0) * 2 * Math.PI);
   const n0 = norm(sub(scale(nNom, Math.cos(wob)), scale(s, Math.sin(wob))));
   const X = norm(cross(n0, up));
   const q = quatFromBasis(X, n0, up);
-  return { q, omega };
+  return { q, omega, nominal: nNom };
 }
 
 const DT = 0.002;
@@ -589,10 +597,11 @@ function fly(init, env, ball, pitch, mode) {
     const S = (R * wPerp) / U;
     const cl = magnusCoefficient(S);
     let lift = wPerp > 1e-9 ? scale(wxf, cl / wPerp) : [0, 0, 0];
+    const h = norm(cross([0, 0, 1], f));
+    const clSide = side ? dot(lift, h) : 0;
     let sideC = ac.side;
     if (!side) {
       sideC = [0, 0, 0];
-      const h = norm(cross([0, 0, 1], f));
       lift = sub(lift, scale(h, dot(lift, h)));
     }
     const C = [
@@ -604,7 +613,7 @@ function fly(init, env, ball, pitch, mode) {
       samples.push({
         t, p: p.slice(), v: v.slice(), q: q.slice(),
         speed: len(v), airspeed: U, cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp,
-        cl, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
+        cl, clSide, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
       });
     }
     // midpoint step with the coefficients frozen over the step
@@ -649,7 +658,7 @@ function fly(init, env, ball, pitch, mode) {
       if (record) {
         samples.push({
           t: tc, p: pc.slice(), v: vc.slice(), q: qc.slice(), speed: len(vc), airspeed: U,
-          cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(), bounce: true,
+          cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, clSide, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(), bounce: true,
         });
       }
       if (stopAtBounce) return { samples, bounces };
@@ -677,7 +686,7 @@ function fly(init, env, ball, pitch, mode) {
             if (record) {
               samples.push({
                 t: c.t, p: [PITCH.length, c.y, c.z], v: c.v, q: qn.slice(), speed: len(c.v), airspeed: U,
-                cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
+                cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, clSide, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
               });
             }
             break;
@@ -691,7 +700,7 @@ function fly(init, env, ball, pitch, mode) {
       if (record) {
         samples.push({
           t, p: p.slice(), v: v.slice(), q: q.slice(), speed: len(v), airspeed: len(sub(v, env.wind)),
-          cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
+          cd: ac.cd, cs: ac.sideLeft, csUp: ac.sideUp, cl, clSide, Re: ac.Re, spin: len(w) / (2 * Math.PI), w: w.slice(),
         });
       }
       break;
@@ -713,7 +722,7 @@ function solveAim(cfg, env, ball, pitch) {
   let elev = Math.atan2(-(p0[2] - BALL.radius) + 0.5 * G * tFlat * tFlat, dx);
   let azim = Math.atan2(target[1] - p0[1], dx);
   const land = (el, az) => {
-    const o = releaseOrientation(az, cfg.seam);
+    const o = releaseOrientation(az, cfg.seam, el);
     const r = fly({ p: p0, v: scale(directionFrom(el, az), speed), q: o.q, omega: o.omega }, env, ball, pitch,
       { side: false, record: false, stopAtBounce: true });
     return r.bounces.length ? r.bounces[0].p : null;
@@ -773,7 +782,7 @@ export function simulate(cfg) {
   const ball = makeBall({ ...cfg.ball, seamCondition: cfg.seam.condition });
   const pitch = makePitch(cfg.pitch);
   const aim = solveAim(cfg, env, ball, pitch);
-  const o = releaseOrientation(aim.azim, cfg.seam);
+  const o = releaseOrientation(aim.azim, cfg.seam, aim.elev);
   const init = { p: aim.p0, v: scale(directionFrom(aim.elev, aim.azim), aim.speed), q: o.q, omega: o.omega };
   const main = fly(init, env, ball, pitch, { side: true, seed: cfg.seed ?? 1 });
   const ref = fly(init, env, ball, pitch, { side: false });
@@ -794,6 +803,7 @@ export function simulate(cfg) {
     releaseSpeed: aim.speed * 3.6,
     releaseElevation: aim.elev * R2D,
     releaseAzimuth: aim.azim * R2D,
+    releaseSeamYaw: yawInFlow(o.nominal, norm(sub(init.v, env.wind))),
     swing, // m, sideways movement in the air up to pitching (+ toward off)
     swingAngle, // deg, change of heading in the air
     pitched: pitchedBeforeStumps
@@ -819,29 +829,42 @@ export function simulate(cfg) {
 /**
  * Side-force coefficient (positive toward the off side) and drag coefficient
  * as a function of speed for the current ball, seam and air, averaged over one
- * revolution of the ball so a wobbling seam is represented fairly.
+ * revolution of the ball so a wobbling seam is represented fairly. Speeds
+ * are relative to the ground. Hold the current release direction fixed
+ * (horizontal down the pitch for a standalone sweep) and apply the wind.
  */
-export function swingCurve(cfg, speedsKmh) {
+export function swingCurve(cfg, speedsKmh, { azim = 0, elev = 0 } = {}) {
   const env = makeEnvironment(cfg.weather);
   const ball = makeBall({ ...cfg.ball, seamCondition: cfg.seam.condition });
-  const o = releaseOrientation(0, cfg.seam);
-  const f = [1, 0, 0];
-  const phases = (cfg.seam.wobble || 0) > 0.5 && (cfg.seam.spin || 0) > 0.1 ? 16 : 1;
+  const o = releaseOrientation(azim, cfg.seam, elev);
+  const direction = directionFrom(elev, azim);
   const wmag = len(o.omega);
+  const phases = cfg.seam.wobble && wmag > 0 ? 16 : 1;
+  const normals = Array.from({ length: phases }, (_, k) => {
+    const q = k ? quatIntegrate(o.q, o.omega, (2 * Math.PI * k) / (wmag * phases)) : o.q;
+    return quatRotate(q, [0, 1, 0]);
+  });
   const out = [];
   for (const kmh of speedsKmh) {
-    const U = kmh / 3.6;
+    const velocity = sub(scale(direction, kmh / 3.6), env.wind);
+    const U = len(velocity), f = norm(velocity);
+    const seamYaw = yawInFlow(o.nominal, f);
     let cs = 0, cd = 0;
-    for (let k = 0; k < phases; k++) {
-      const q = phases > 1 ? quatIntegrate(o.q, o.omega, ((2 * Math.PI) / wmag) * (k / phases)) : o.q;
-      const n = quatRotate(q, [0, 1, 0]);
+    for (const n of normals) {
       const a = aeroCoefficients(env, ball, f, n, U);
       cs += a.sideLeft;
       cd += a.cd;
     }
-    out.push({ kmh, cs: cs / phases, cd: cd / phases });
+    out.push({ kmh, cs: cs / phases, cd: cd / phases, seamYaw });
   }
   return out;
+}
+
+// A seam is a plane. Flipping its normal must not reverse the reported yaw.
+function yawInFlow(n, f) {
+  const left = norm(cross([0, 0, 1], f));
+  const yaw = Math.atan2(-dot(n, f), dot(n, left)) * R2D;
+  return yaw > 90 ? yaw - 180 : yaw < -90 ? yaw + 180 : yaw;
 }
 
 /**
@@ -862,7 +885,7 @@ export function flowSnapshot(cfg, sample) {
     U, Re: a.Re, cd: a.cd, cs: a.sideLeft, csUp: a.sideUp,
     seamNormal: n, flight: f, basis: a.basis,
     // seam yaw as seen from above: + means the seam points toward the off side
-    seamYaw: Math.atan2(-dot(n, f), dot(n, a.basis.a)) * R2D,
+    seamYaw: yawInFlow(n, f),
     left: { sep: d.sep[0], turb: d.turb[0], trans: d.trans[0] }, // off side
     right: { sep: d.sep[half], turb: d.turb[half], trans: d.trans[half] }, // leg side
     criticalSpeedOff: (ball.reCritA * env.nu) / BALL.diameter / (1 + AERO.turbulenceGain * env.Tu),

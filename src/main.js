@@ -6,7 +6,7 @@ import { initAnalytics, track } from './analytics.js';
 import { faceBall, SHOTS } from './batter.js';
 import { SCENARIOS, applyScenario, newOver, situation, recordBall, standing, deliver, mulberry32 } from './challenge.js';
 import { flightAfter } from './field.js';
-import { RUNUP } from './pose.js';
+import { CATCH_FINISH, RUNUP } from './pose.js';
 import { install as installHook, manual, seedFrom } from './hook.js';
 
 const $ = (id) => document.getElementById(id);
@@ -123,7 +123,7 @@ const PRESETS = [
   ['New-ball outswinger', {}],
   ['New-ball inswinger', { seam: { angle: -20 }, delivery: { line: 45, length: 5.5 } }],
   ['Medium-pace hooping outswinger', { delivery: { speedKmh: 112, length: 4.2, line: -5 }, seam: { angle: 22, spin: 11 } }],
-  ['Express pace, new ball going straight', { delivery: { speedKmh: 143, length: 6.2, line: 12 } }],
+  ['Express pace, new ball going straight', { delivery: { speedKmh: 143, length: 4, line: 12 } }],
   ['Wobble seam', { seam: { angle: 0, wobble: 22, spin: 14 }, delivery: { speedKmh: 136, line: 14, length: 6.6 }, pitch: { hardness: 68, grass: 70, moisture: 25, wear: 5 } }],
   ['Reverse-swinging yorker, 60-over ball', { delivery: { speedKmh: 146, length: 1.6, line: 42, releaseY: 0.55 }, seam: { angle: 20, spin: 14, condition: 55 }, ball: { wearOff: 88, wearLeg: 28 },
     weather: { tempC: 31, humidity: 40, altitude: 200, cloud: 20, windKmh: 5, windDir: 0 }, pitch: { hardness: 70, grass: 4, moisture: 0, wear: 55 } }],
@@ -156,6 +156,9 @@ const state = {
 // Where the playhead starts. The ball leaves the hand at 0; with the players
 // on the ground the bowler has to run in first.
 const startTime = () => (state.mode === 'challenge' && world && world.hasPeople() ? -RUNUP : 0);
+// Give the dislodged bails time to land. The flight and its readout still
+// stop at the actual collision.
+const WICKET_FINISH = 0.95;
 
 // What is on screen: the ball just bowled in a challenge, or else the preview
 // of the current settings.
@@ -433,9 +436,9 @@ function syncControls() {
 // ---------------------------------------------------------------- simulation
 const CURVE_SPEEDS = Array.from({ length: 51 }, (_, i) => 60 + i * 2);
 
-function regimeOf(cs, seamYawDeg) {
+function regimeOf(cs, seamYawDeg, ball) {
   if (Math.abs(cs) < 0.015) return 'no side force';
-  if (Math.abs(seamYawDeg) < 3) return 'contrast swing';
+  if (Math.abs(seamYawDeg) < 3 && ball.wearOff !== ball.wearLeg) return 'contrast swing';
   return Math.sign(cs) === Math.sign(seamYawDeg) ? 'conventional swing' : 'reverse swing';
 }
 
@@ -446,8 +449,7 @@ function recompute() {
   // new settings replace the last challenge ball with a preview of the next one
   state.play = null;
   if (world && state.mode === 'challenge') world.setBatterPlan(null);
-  state.duration = sim.main.samples[sim.main.samples.length - 1].t;
-  state.curve = swingCurve(cfg, CURVE_SPEEDS);
+  state.duration = sim.main.samples[sim.main.samples.length - 1].t + (sim.main.hitStumps ? WICKET_FINISH : 0);
   const snap0 = flowSnapshot(cfg, sim.main.samples[0]);
   state.snap0 = snap0;
   state.derived = {
@@ -457,8 +459,19 @@ function recompute() {
   state.t = Math.min(state.t, state.duration);
   state.lastIndex = -1;
   if (world) world.setPaths(sim);
-  chart.draw(state.curve, cfg.delivery.speedKmh, (p) => {
-    const r = regimeOf(p.cs, cfg.seam.angle);
+  drawCurve(cfg, sim);
+  writeVerdict();
+  syncControls();
+}
+
+function drawCurve(cfg, sim) {
+  // Even a 1 km/h difference can put the release marker on the opposite
+  // side of the reversal. Include the exact launch speed in the sweep.
+  const release = cfg.delivery.speedKmh;
+  const speeds = CURVE_SPEEDS.includes(release) ? CURVE_SPEEDS : [...CURVE_SPEEDS, release].sort((a, b) => a - b);
+  state.curve = swingCurve(cfg, speeds, sim.aim);
+  chart.draw(state.curve, release, (p) => {
+    const r = regimeOf(p.cs, p.seamYaw, cfg.ball);
     return Math.abs(p.cs) < 0.015 ? 'no side force' : `toward the ${sideWord(p.cs)} side, ${r}`;
   });
   $('curve-note').textContent = curveNote(state.curve, cfg);
@@ -471,8 +484,6 @@ function recompute() {
     for (const c of cells) { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }
     rows.appendChild(tr);
   }
-  writeVerdict();
-  syncControls();
 }
 
 function curveNote(curve, cfg) {
@@ -483,27 +494,30 @@ function curveNote(curve, cfg) {
     const a = curve[i - 1], b = curve[i];
     if (a.cs * b.cs < 0 && (Math.abs(a.cs) > 0.01 || Math.abs(b.cs) > 0.01)) crossings.push(a.kmh + ((0 - a.cs) / (b.cs - a.cs)) * (b.kmh - a.kmh));
   }
-  const angled = Math.abs(cfg.seam.angle) >= 3 && cfg.seam.wobble < 40;
+  const angled = cfg.seam.wobble < 40 && curve.every(p => Math.abs(p.seamYaw) >= 3 && Math.sign(p.seamYaw) === Math.sign(curve[0].seamYaw));
   const first = curve.find((p) => Math.abs(p.cs) > 0.02) || curve[0];
   const name = (cs) => {
     if (!angled) return `toward the ${sideWord(cs)} side`;
-    return Math.sign(cs) === Math.sign(cfg.seam.angle) ? 'the way the seam points' : 'against the seam (reverse)';
+    return Math.sign(cs) === Math.sign(first.seamYaw) ? 'the way the seam points' : 'against the seam (reverse)';
   };
-  const unit = 'The number is side force divided by the dynamic pressure on the ball\'s cross-section.';
-  if (!crossings.length) return `Moves ${name(first.cs)} across this whole range. ${unit}`;
+  const note = 'The curve accounts for wind and release direction. The dots show the release and live coefficients.';
+  if (crossings.length > 1) return `The push changes sides near ${crossings.map(Math.round).join(' and ')} km/h. ${note}`;
+  if (!crossings.length) return `Moves ${name(first.cs)} across this whole range. ${note}`;
   const x = Math.round(crossings[0]);
   const after = curve.find((p) => p.kmh > crossings[0] + 3) || curve[curve.length - 1];
-  return `Moves ${name(first.cs)} up to about ${x} km/h, then ${name(after.cs)}. ${unit}`;
+  return `Moves ${name(first.cs)} up to about ${x} km/h, then ${name(after.cs)}. ${note}`;
 }
 
 function writeVerdict() {
   const m = readSim().metrics;
   const cfg = readCfg();
+  const regime = regimeOfFlight(readSim(), cfg);
   let shape;
   if (Math.abs(m.swing) < 0.025) shape = 'Straight through the air';
+  else if (regime === 'spin drift') shape = `Spin drift to ${sideWord(m.swing)}`;
   else {
     const base = m.swing > 0 ? 'outswinger' : 'inswinger';
-    shape = regimeOfFlight(readSim(), cfg) === 'reverse swing' ? `Reverse ${base}` : base[0].toUpperCase() + base.slice(1);
+    shape = regime === 'reverse swing' ? `Reverse ${base}` : base[0].toUpperCase() + base.slice(1);
   }
   // Each of the four verdict lines is written to fit on one line, so the block
   // never changes height as the wording changes.
@@ -522,7 +536,7 @@ function writeVerdict() {
   $('verdict-fate').textContent = fate;
 
   $('verdict-air').textContent = Math.abs(m.swing) >= 0.01
-    ? `Swung ${cm(m.swing)} cm toward ${sideWord(m.swing)} before pitching.`
+    ? `${regime === 'spin drift' ? 'Drifted' : 'Swung'} ${cm(m.swing)} cm toward ${sideWord(m.swing)} before pitching.`
     : 'No swing to speak of.';
   let off;
   if (!m.pitched) off = 'Reached the stumps on the full.';
@@ -571,13 +585,21 @@ function writeVerdict() {
   }
 }
 
-// which way the air pushed the ball for most of the flight before pitching
+// A ball can slow through the switch in mid-flight. An early push has
+// more time to move it sideways, and air loads scale with airspeed squared.
 function regimeOfFlight(sim = shownSim(), cfg = shownCfg()) {
-  const end = sim.main.bounces[0] ? sim.main.bounces[0].index : sim.main.samples.length;
-  let acc = 0;
-  for (let i = 0; i < end; i++) acc += sim.main.samples[i].cs;
-  const mean = acc / Math.max(1, end);
-  return regimeOf(mean, cfg.seam.wobble < 40 ? cfg.seam.angle : 0);
+  const { samples, stumps, bounces } = sim.main;
+  const end = Math.min(bounces[0]?.t ?? Infinity, stumps?.t ?? samples[samples.length - 1].t);
+  let seam = 0, magnus = 0, sum = 0;
+  for (const s of samples) {
+    if (s.t >= end) break;
+    const weight = (end - s.t) * s.airspeed ** 2;
+    seam += s.cs * weight;
+    magnus += s.clSide * weight;
+    sum += weight;
+  }
+  if (Math.abs(magnus) > Math.max(Math.abs(seam), sum * 0.015)) return 'spin drift';
+  return regimeOf(seam / (sum || 1), sim.metrics.releaseSeamYaw, cfg.ball);
 }
 
 // ------------------------------------------------------------------ playback
@@ -620,6 +642,9 @@ const FIELD_WORDS = { slips: 'Attacking: two slips and a gully', spread: 'Defens
 
 function renderChallenge() {
   const on = state.mode === 'challenge';
+  const bowlerCam = document.querySelector('[data-cam="bowler"]');
+  if (!on && bowlerCam.getAttribute('aria-pressed') === 'true') document.querySelector('[data-cam="broadcast"]').click();
+  bowlerCam.hidden = !on;
   $('challenge').hidden = !on;
   $('scorebar').hidden = !on;
   $('about-section').hidden = on;
@@ -726,7 +751,7 @@ function bowlChallenge() {
   const outcome = faceBall(sim, cfg, situation(over), rng);
   const flight = flightAfter(sim, outcome, over.scenario.field, rng);
   state.play = { sim, cfg, outcome, ...flight, committed: false, revealed: false };
-  state.duration = flight.endTime;
+  state.duration = flight.endTime + (flight.stumpsTime !== null ? WICKET_FINISH : flight.caughtBy ? CATCH_FINISH : 0);
   state.t = startTime();
   state.playing = true;
   state.lastIndex = -1;
@@ -740,6 +765,7 @@ function bowlChallenge() {
     world.setBatterPlan({
       release: flight.samples[0].t, contact: outcome.contact.t, plane: outcome.contact.p[0],
       shot: outcome.shot, kind: spec.bat, attack: spec.attack,
+      beaten: outcome.quality === 'miss' || outcome.quality === 'none', contactHeight: outcome.contact.p[2],
       bat: outcome.bat || { y: outcome.contact.p[1], z: outcome.contact.p[2] },
     });
     const end = flight.samples[flight.samples.length - 1];
@@ -762,6 +788,8 @@ function revealBall() {
   if (!pl || pl.revealed) return;
   pl.revealed = true;
   if (world) world.revealPath();
+  drawCurve(pl.cfg, pl.sim);
+  state.lastIndex = -1;
   writeVerdict();
 }
 
@@ -826,7 +854,7 @@ function updateFrame(force) {
     const env = shownSim().env;
     const share = (0.5 * env.rho * snap.U * snap.U * BALL.area * snap.cs) / (BALL.mass * G);
     flow.draw(snap, shownCfg().ball, share);
-    const regime = regimeOf(snap.cs, snap.seamYaw);
+    const regime = regimeOf(snap.cs, snap.seamYaw, shownCfg().ball);
     $('flow-note').textContent = flowNote(snap, regime);
     chart.setNow(s.speed * 3.6, snap.cs);
     const live = $('live');
@@ -849,7 +877,7 @@ function flowNote(snap, regime) {
   const late = L.sep > R.sep ? 'off' : 'leg';
   const early = late === 'off' ? 'leg' : 'off';
   const why = regime === 'conventional swing'
-    ? 'The seam has tripped the air on its side into turbulence, which clings on longer.'
+    ? 'The seam helps the flow reattach on its side of the ball.'
     : regime === 'reverse swing'
       ? 'Both sides are turbulent now, and the seam side is the one that gives up first.'
       : 'With the seam straight, the difference comes from the leather alone.';
@@ -872,11 +900,13 @@ function advance(dt) {
   }
   if (state.playing) {
     // slow motion is for the ball's flight; once it has met the bat, pick the pace up
-    const afterBat = state.play && state.t >= state.play.contactTime;
+    const contact = state.play ? state.play.contactTime : shownSamples().at(-1).t;
     // the run-up at its own pace, easing into the chosen speed for the delivery stride
     const k = Math.min(1, Math.max(0, (state.t + 0.34) / 0.22));
     const runIn = 1 + (state.rate - 1) * k * k * (3 - 2 * k);
-    state.t += dt * (state.t < 0 ? runIn : afterBat ? Math.max(state.rate, 0.7) : state.rate);
+    const exit = Math.min(1, Math.max(0, (state.t - contact) / 0.075));
+    const runOut = state.rate + Math.max(0, 0.7 - state.rate) * exit * exit * (3 - 2 * exit);
+    state.t += dt * (state.t < 0 ? runIn : runOut);
     if (state.play && state.t >= state.play.contactTime) revealBall();
     if (state.t >= state.duration) {
       state.t = state.duration;
@@ -906,6 +936,19 @@ wireBallControl();
 placePanels();
 dockQuery.addEventListener('change', placePanels);
 wireFold();
+// Match view keeps playback and camera controls but clears the analysis
+// overlays. Leaving it restores every panel, reference and pin as it was.
+function matchView(on) {
+  document.body.classList.toggle('match-view', on);
+  $('match-view').setAttribute('aria-pressed', String(on));
+  $('match-view').textContent = on ? 'Exit match view' : 'Match view';
+  if (world) world.matchView = on;
+  if (!on && !dockQuery.matches) fitPanels();
+}
+$('match-view').addEventListener('click', () => matchView(!document.body.classList.contains('match-view')));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('match-view') && !$('notes').open) matchView(false);
+});
 // a delivery the visitor chose to bowl (not the one that plays on page load)
 function bowlByHand() {
   if (state.mode === 'challenge') { bowlChallenge(); return; }
@@ -944,9 +987,22 @@ $('pin').addEventListener('click', () => {
   }
   if (world) world.setPinned(state.pinned);
 });
+// Fold panels that obscure the pitch or players until the view changes.
+let cameraFolds = [];
 document.querySelectorAll('.cams button').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('.cams button').forEach((o) => o.setAttribute('aria-pressed', String(o === b)));
+    if (['side', 'crease', 'bowler'].includes(b.dataset.cam) && !dockQuery.matches) {
+      for (const id of PANEL_IDS) {
+        const panel = $(`hud-${id}`);
+        if (panel.open && !cameraFolds.includes(panel)) cameraFolds.push(panel);
+        panel.open = false;
+      }
+    } else {
+      for (const panel of cameraFolds) panel.open = true;
+      cameraFolds = [];
+      if (!dockQuery.matches) fitPanels();
+    }
     if (world) world.setCamera(b.dataset.cam);
   });
 });

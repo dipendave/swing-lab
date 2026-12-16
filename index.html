@@ -85,13 +85,16 @@
           <div class="top-row">
           <div class="cams" role="group" aria-label="Camera">
             <button type="button" data-cam="broadcast" aria-pressed="true">Broadcast</button>
+            <button type="button" data-cam="bowler" hidden>Bowler</button>
             <button type="button" data-cam="umpire">Umpire</button>
             <button type="button" data-cam="side">Side on</button>
             <button type="button" data-cam="top">Overhead</button>
             <button type="button" data-cam="batter">Batter</button>
+            <button type="button" data-cam="crease">Crease</button>
             <button type="button" data-cam="ball">Ball cam</button>
           </div>
           <button type="button" class="ghost solid" id="fold" aria-pressed="false">Hide controls</button>
+          <button type="button" class="solid" id="match-view" aria-pressed="false" title="Expand the field and hide trajectory guides">Match view</button>
           </div>
           <div class="scorebar" id="scorebar" hidden>
             <strong id="sb-stand"></strong>
@@ -218,7 +221,7 @@
       <p>A cricket ball swings because the thin layer of air hugging its surface lets go of the two sides at different places. Everything here follows from working out where that happens.</p>
       <h3>The air</h3>
       <p>The surface is divided into 32 strips running from the nose of the ball to its wake. On each strip the layer starts smooth (laminar). It turns turbulent if the leather is rough enough for the speed, using Achenbach's rough-sphere measurements, or if it crosses the seam fast enough for the stitches to trip it. A laminar layer leaves the ball about 82° round from the nose. A turbulent one clings to roughly 120°, less if it was tripped early, has run over scuffed leather, or was already turbulent when it hit the seam.</p>
-      <p>The pressure those separation lines imply is integrated over the ball to give drag and side force. Conventional swing, reverse swing and contrast swing are not separate rules. They are the same calculation at different speeds and surface conditions.</p>
+      <p>The model adds up the pressure over the ball to give drag and side force. A new ball with a steady seam can keep swinging towards the seam over a wide range of speeds, then switch sharply to reverse swing. The switch depends on airspeed and the condition of each side. A delivery can cross that threshold as it slows down.</p>
       <h3>The flight</h3>
       <p>The ball is a spinning rigid body. If the seam is not square to the spin axis it wobbles, and the forces are recomputed from where the seam actually is every two milliseconds. Backspin adds Magnus lift. Wind changes the airspeed the ball feels.</p>
       <h3>The pitch</h3>
@@ -226,12 +229,12 @@
       <h3>The weather, honestly</h3>
       <p>Humid air is slightly thinner than dry air, so humidity alone does almost nothing; that matches wind-tunnel work. Temperature and altitude change air density and viscosity, which shifts the speed at which swing reverses. Cloud is modelled the way James, MacDonald and Hart suggested in 2012: sunshine on the outfield stirs up small-scale turbulence that disturbs the laminar side, and cloud calms it. That last effect is a hypothesis, so it is kept small.</p>
       <h3>What it is calibrated to</h3>
-      <p>Peak side force about 0.3 of the dynamic pressure on the ball's cross-section at around 108 km/h with a 20° seam (Bentley and others 1982, Mehta 2005). A new ball reversing only above roughly 140 km/h. Contrast swing changing direction near 115 km/h. Drag near 0.5 at low speed.</p>
+      <p>Under the default conditions, a new ball with a steady 20° seam has a side-force coefficient near 0.3 from 108 to 134 km/h and switches direction near 140 km/h. The model uses a representative threshold from <a href="https://doi.org/10.1017/flo.2024.4" target="_blank" rel="noopener noreferrer">Grimshaw, Briggs and Atkins (2024)</a>. Individual balls vary. The amount that wear broadens this transition is an estimate.</p>
       <h3>The batter, in challenge mode</h3>
       <p>The batter is not a dice roll. They read the length early and choose where to meet the ball, then commit about a fifth of a second before it arrives. From that instant they expect it to carry on as it is going: part of the swing they have already seen, and a plain bounce. The bat goes where that expectation says, pulled a little toward the truth if there is time after the ball pitches, and blurred by ordinary human error. Then the real ball arrives where the physics puts it.</p>
       <p>The gap between ball and bat decides the rest: middle, edge or miss, and which edge. So late swing finds the edge, a good length beats the bat because the ball pitches after the batter has committed, and a short ball is easier to line up. Bowled, caught and leg before wicket follow from where the ball actually went, and leg before follows the law: not out if it pitched outside leg stump, or struck the pad outside the line with a shot offered.</p>
       <p>What is judged, not simulated: how many runs a clean hit is worth, and whether an edge carries and is held. Those are drawn from tables that depend on the stroke and the field. There is no running between the wickets, so no run-outs, and no byes or leg byes.</p>
-      <p>The players' bodies are a real human model, the open one from the MakeHuman project, dressed in whites. Their movements are worked out by formula, not motion-captured. The bowler runs in, lands back foot then front foot, and brings a straight arm over so that the hand is exactly where the ball's flight begins. The bat is put where the stroke needs it, the hands stay on the handle, and bodies lean and step to reach, without any bone changing length or a planted foot sliding. Fielders walk in, watch the ball and go after it, but who fields it and how many are run is still decided by the tables above, not by the chase you see.</p>
+      <p>The players share a MakeHuman skeleton. The Bowler camera follows the run-up, gather and release. The Crease camera shows the batter transferring weight and recovering after the shot. The game calculates these movements from the delivery, so you can rewind to see how the ball left the hand or passed the bat. Fielders crouch, turn and bring catches in towards their bodies. The scoring model decides the result of the chase.</p>
       <p>The light is a daylight model: sky colour from the scattering of sunlight in air, the sun's shadows, and the sky itself as the fill. Cloud cover dims the sun and humidity thickens the haze. It is there to look right; none of it feeds back into the physics.</p>
       <h3>What it leaves out</h3>
       <p>No aerodynamic torque on the seam, so the wobble you set is the wobble you get. No moisture on the ball itself. Pitch behaviour is a reasoned mapping from hardness, grass, moisture and wear onto bounce and friction, not a measurement of any particular ground.</p>

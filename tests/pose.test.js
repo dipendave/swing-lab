@@ -226,7 +226,10 @@ test('bowler: sound from the mark to the end of the follow-through, feet planted
             assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) / dt < 0.6, `bowler ${h}: ${sd} foot slides at ${t.toFixed(3)}`);
           }
           assert.ok(dist(a, b) / dt < 14, `bowler ${h}: ${sd} foot jumps at ${t.toFixed(3)}`);
-          assert.ok(dist(prev[sd].hand, p[sd].hand) / dt < 26, `bowler ${h}: ${sd} hand jumps at ${t.toFixed(3)}`);
+          // On the overarm arc the palm has to approach launch speed.
+          // kinematics.test.js checks the actual ball velocity at release.
+          const maxSpeed = sd === 'R' && Math.abs(t) < 0.045 ? DEFAULTS.delivery.speedKmh / 3.6 : 26;
+          assert.ok(dist(prev[sd].hand, p[sd].hand) / dt < maxSpeed, `bowler ${h}: ${sd} hand jumps at ${t.toFixed(3)}`);
         }
         assert.ok(dist(prev.hipC, p.hipC) / dt < 7, `bowler ${h}: hips jump at ${t.toFixed(3)}`);
       }

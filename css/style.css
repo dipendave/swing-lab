@@ -331,7 +331,7 @@ button.link:hover { color: var(--cherry); }
   gap: 8px 12px;
   pointer-events: none;
 }
-.ov-top { grid-area: top; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+.ov-top { grid-area: top; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; container-type: inline-size; }
 .top-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; pointer-events: none; }
 .top-row > * { pointer-events: auto; }
 button.solid { background: var(--screen); border: 0; font-weight: 600; font-stretch: 88%; box-shadow: 0 1px 0 rgba(18, 48, 31, .35); }
@@ -403,6 +403,22 @@ button.ghost {
   white-space: nowrap;
 }
 button.ghost:hover { background: #fff; }
+#fold { background: var(--screen); }
+#match-view { padding: 6px 10px; border-radius: 3px; }
+#match-view:hover, #fold:hover { background: #fff; }
+.match-view .app { display: block; height: 100dvh; }
+.match-view .stage { position: relative; height: 100%; min-height: 0; }
+.match-view .overlay { grid-template-columns: 0 1fr 0; column-gap: 0; }
+.match-view .panel, .match-view .ov-left, .match-view .ov-right,
+.match-view #fold, .match-view .transport .check, .match-view #pin { display: none; }
+.match-view .transport { width: min(660px, 100%); justify-self: center; }
+@container (max-width: 760px) {
+  .top-row { gap: 5px; }
+  .cams button, #match-view, #fold { padding-inline: 5px; font-size: 13px; }
+}
+@container (max-width: 616px) {
+  .cams button, #match-view, #fold { padding-inline: 4px; font-stretch: 78%; font-size: 12px; }
+}
 .clock { font-variant-numeric: tabular-nums; font-weight: 700; font-stretch: 78%; min-width: 58px; text-align: right; }
 .check { display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; }
 .check input { accent-color: var(--ink); width: 15px; height: 15px; margin: 0; }
@@ -531,6 +547,35 @@ dialog#notes p { margin: 8px 0 0; max-width: 66ch; font-size: 15px; line-height:
   .flash { font-size: 30px; }
   .panel { overflow: visible; border: 0; }
   .cams button { padding: 6px 8px; font-size: 13px; }
+}
+@media (max-width: 1300px) {
+  body.match-view { height: 100dvh; display: flex; flex-direction: column; }
+  .match-view .app { flex: 1; min-height: 0; }
+  .match-view .consent { position: static; width: auto; padding: 8px 12px; }
+}
+@media (max-width: 570px) {
+  .ov-top, .top-row { width: 100%; gap: 4px; }
+  .top-row { flex-wrap: nowrap; }
+  .cams { flex: 1; width: 0; overflow-x: auto; flex-wrap: nowrap; }
+  .cams button { flex: 1 0 auto; padding-inline: 3px; font-size: 12px; }
+  #match-view { padding: 6px; font-size: 12px; }
+  .scorebar { grid-template-columns: 1fr auto; align-items: center; padding: 4px 8px; width: 100%; }
+  #sb-stand { font-size: 14px; white-space: normal; }
+  #sb-wk { font-size: 11px; }
+  #sb-balls { grid-row: 1 / span 2; grid-column: 2; margin: 0; gap: 3px; max-width: 135px; }
+  #sb-balls li { width: 19px; height: 19px; font-size: 10px; }
+  .transport { padding: 5px 8px; gap: 5px 8px; font-size: 12px; }
+  .transport #bowl { min-width: 76px; padding: 6px 10px; }
+  .transport #scrub { order: initial; flex-basis: 58px; }
+  .transport .clock { min-width: 45px; }
+  .transport #pin { padding: 3px 6px; }
+  .transport .check { margin-left: auto; }
+}
+@container (max-width: 540px) {
+  .cams button { padding-inline: 2px; }
+  #match-view { width: 32px; height: 32px; overflow: hidden; font-size: 0; }
+  #match-view::before { content: ""; display: block; margin: auto; width: 15px; height: 13px; border: 2px solid; border-radius: 2px; }
+  #match-view[aria-pressed="true"]::before { content: "×"; height: auto; border: none; font-size: 18px; line-height: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

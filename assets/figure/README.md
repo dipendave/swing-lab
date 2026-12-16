@@ -15,7 +15,13 @@ To rebuild, with numpy and Pillow installed:
 python3 -I tools/build_figure.py <makehuman/makehuman/data> <unzipped asset pack> assets/figure
 ```
 
-`figure.json` says what is in `figure.bin` (seven meshes, each bound to the
+`figure.json` says what is in `figure.bin` (eight meshes, each bound to the
 sixteen bones in `src/pose.js`) and where the model's joints are. The script
 prints the bone lengths it measured; `src/pose.js` must use the same ones, and
 `tests/figure.test.js` fails if they drift apart.
+
+The `arms` mesh includes the skin under the original long sleeves. Separate
+hand and forearm groups let the batters and keeper wear gloves. At load time
+`src/kit.js` fits two short-sleeved shirts, shapes the faces and creates a
+shared texture for the club crest and shirt numbers. The umpires keep the
+original sleeves.
